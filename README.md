@@ -6,20 +6,20 @@ Benchmarks the [Safety-Net](https://github.com/matth2k/safety-net) /
 [Yosys](https://github.com/YosysHQ/yosys) baseline.
 [EqMap](https://github.com/cornell-zhang/eqmap) is used only to generate inputs.
 
-Requires a Rust toolchain, `yosys` on `PATH`, and Python 3 for analysis.
+Requires Rust, `yosys` on `PATH`, and Python.
 
 ## Workflow
 
-| Task | Command | Result |
-|------|---------|--------|
-| Generate netlists | `make netlists` | `inputs/*.v` from `inputs/raw/*.v` + `inputs/techmap.v` |
-| Benchmark vs Yosys | `make regress` | summary table, CSVs in `output/stats/` |
-| Profile memory | `make mem` | peak heap per stage, `output/stats/memory.csv` |
-| Rename netlists | `make rename` | `output/verilog/renamed/*.v` |
-| Test for regressions | `make test` (`make bless` to update) | snapshot comparison |
-| Analyze | `make analyze` (`make plot` for PNGs) | speedups, stage shares, peak heap |
+| Task              | Command     |
+|-------------------|-------------|
+| Convert netlists  | `make prer` |
+| Time Comparison   | `make time` |
+| Memory Comparison | `make mem`  |
+| Plots             | `make plots` |
 
-Pass extra flags with `ARGS`, e.g. `make regress ARGS="-f c4 -i 50"`.
+Pass arguments with `ARGS`
+`make time ARGS="-f openrisc_luts --rename --flamegraph"`
+`-f` is for file (in /inputs), rename executes the renaming pass instead of standard optimizations,flamegraph produces graphs alongside
 
 ### Generate netlists (`preprocess`)
 

@@ -1,14 +1,13 @@
 //! Compare this pipeline against a Yosys baseline on Verilog circuits.
 //!
-//! Ours is a direct library call. Yosys is a subprocess, so its wall time
-//! includes process startup, which is measured once and reported as
+//! Yosys time includes process startup, which is measured once and reported as
 //! `x-raw` (with startup) and `x-net` (startup subtracted).
 
 use clap::Parser;
 use safety_profiler::{
     flame,
     io::{collect_inputs, exclude_inputs, stem, OutDir},
-    report::{Report, Row, YosysRow},
+    report::{RenameRow, Report, Row, YosysRow},
     run_pipeline, run_rename_nets,
     stats::Summary,
     yosys, STAGE_NAMES,
@@ -114,15 +113,24 @@ fn measure_yosys(cli: &Cli, out: &OutDir, input: &Path, name: &str) -> Result<Yo
     let dir = out.verilog("yosys").map_err(|e| e.to_string())?;
     let script = yosys::pipeline_script(input, &dir.join(format!("{name}.v")));
     let pipeline = sample(cli, || yosys::run(&script)).map_err(|e| format!("yosys error: {e}"))?;
+    Ok(YosysRow { pipeline })
+}
 
-    let rename_rounds = yosys::rename_rounds(input)?;
-    let rename = sample(cli, || yosys::rename_micros(input, rename_rounds))
-        .map_err(|e| format!("yosys rename error: {e}"))?;
-    Ok(YosysRow {
-        pipeline,
-        rename,
-        rename_rounds,
-    })
+fn measure_rename(cli: &Cli, input: &Path, src: &str) -> Result<RenameRow, String> {
+    let ours = sample(cli, || {
+        run_rename_nets(src, input)
+            .map(|stage| stage.micros())
+            .map_err(|e| format!("rename nets error: {e}"))
+    })?;
+    let (yosys, yosys_rounds) = if cli.no_yosys {
+        (None, 0)
+    } else {
+        let rounds = yosys::rename_rounds(input)?;
+        let summary = sample(cli, || yosys::rename_micros(input, rounds))
+            .map_err(|e| format!("yosys rename error: {e}"))?;
+        (Some(summary), rounds)
+    };
+    Ok(RenameRow { ours, yosys, yosys_rounds })
 }
 
 /// Measure one circuit with our pipeline and, unless disabled, Yosys.
@@ -138,12 +146,11 @@ fn bench(cli: &Cli, out: &OutDir, input: &Path, src: &str, name: &str) -> Result
         eprintln!("  {name}: could not save our output: {e}");
     }
 
-    let rename_ours = sample(cli, || {
-        run_rename_nets(src, input)
-            .map(|stage| stage.micros())
-            .map_err(|e| format!("rename nets error: {e}"))
-    })?;
-
+    let rename = if cli.rename {
+        Some(measure_rename(cli, input, src)?)
+    } else {
+        None
+    };
     let baseline = if cli.no_yosys {
         None
     } else {
@@ -153,7 +160,7 @@ fn bench(cli: &Cli, out: &OutDir, input: &Path, src: &str, name: &str) -> Result
         name: name.to_string(),
         stages,
         ours,
-        rename_ours,
+        rename,
         yosys: baseline,
     })
 }

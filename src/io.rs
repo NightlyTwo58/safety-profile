@@ -24,6 +24,7 @@ pub fn stem(path: &Path) -> String {
         .into_owned()
 }
 
+// TODO: find a permenant solution to INV port on openrisc_luts
 /// fix to rewrite Xilinx-style `INV` ports (`I`/`O`) to the (`A`/`ZN`)
 /// files without a `.I(` pin are not touched
 pub fn read_source(path: &Path) -> Result<String, String> {

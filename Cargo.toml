@@ -9,20 +9,12 @@ safety-pass = { version = "0.4.17", features = ["id"] }
 nl-compiler = "0.3.2"
 sv-parser = "0.13.4"
 eqmap = { git = "https://github.com/cornell-zhang/eqmap" }
-pprof = { version = "0.15.0", features = ["flamegraph", "criterion"], optional = true }
-criterion = { version = "0.5", features = ["html_reports"] }
+pprof = { version = "0.15.0", features = ["flamegraph"], optional = true }
 clap = { version = "4", features = ["derive"] }
 
-[[bench]]
-name = "pipeline"
-harness = false
-
 [profile.release]
-debug = 1
-
-[profile.profiling]
-inherits = "release"
-debug = 2
+debug = "line-tables-only"
 
 [features]
+default = ["flamegraph"]
 flamegraph = ["dep:pprof"]

@@ -63,9 +63,11 @@ def summarize(pipe, stages, rename):
 
 
 def memory(rows):
-    total = [(r["circuit"], num(r, "peak_bytes")) for r in rows if r["stage"] == "total"]
-    top = sorted((p for p in total if p[1]), key=lambda p: -p[1])[:3]
+    ours = {r["circuit"]: num(r, "peak_bytes") for r in rows if r["stage"] == "total"}
+    yosys = {r["circuit"]: num(r, "peak_bytes") for r in rows if r["stage"] == "yosys"}
+    top = sorted(((c, v) for c, v in ours.items() if v), key=lambda p: -p[1])[:3]
     print("\npeak heap (KiB): " + ", ".join(f"{c} {v / 1024:.0f}" for c, v in top))
+    speedup_line("mem yosys/ours", [(c, yosys[c] / v) for c, v in ours.items() if v and yosys.get(c)])
 
 
 def plot(out, pipe, stages):

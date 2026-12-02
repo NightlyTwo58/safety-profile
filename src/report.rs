@@ -7,9 +7,16 @@ use std::{fmt::Write as _, fs, path::Path};
 #[derive(Debug, Clone, Copy)]
 pub struct YosysRow {
     pub pipeline: Summary,
-    pub rename: Summary,
-    /// Rename pairs run per rename sample.
-    pub rename_rounds: usize,
+}
+
+/// `RenameNets` timings; present only when `--rename` was given.
+#[derive(Debug, Clone, Copy)]
+pub struct RenameRow {
+    pub ours: Summary,
+    /// `None` when Yosys is disabled.
+    pub yosys: Option<Summary>,
+    /// Rename pairs run per Yosys sample.
+    pub yosys_rounds: usize,
 }
 
 /// All measurements for one circuit.
@@ -19,7 +26,7 @@ pub struct Row {
     /// Per-stage summaries in [`STAGE_NAMES`] order.
     pub stages: Vec<Summary>,
     pub ours: Summary,
-    pub rename_ours: Summary,
+    pub rename: Option<RenameRow>,
     /// `None` when Yosys is disabled.
     pub yosys: Option<YosysRow>,
 }
@@ -85,7 +92,8 @@ impl Report {
     }
 
     fn rename_speedup(row: &Row) -> Option<f64> {
-        ratio(row.yosys?.rename.median, row.rename_ours.median)
+        let r = row.rename?;
+        ratio(r.yosys?.median, r.ours.median)
     }
 
     /// Title, column header, and rule for the pipeline table.
@@ -205,18 +213,19 @@ impl Report {
         }
         out.push('\n');
         for row in &self.rows {
+            let Some(r) = row.rename else { continue };
             let _ = write!(
                 out,
                 "{:<18} {:>12.1} {:>10.1} {:>10.1}",
-                row.name, row.rename_ours.median, row.rename_ours.min, row.rename_ours.stddev
+                row.name, r.ours.median, r.ours.min, r.ours.stddev
             );
-            if let Some(y) = row.yosys {
+            if let Some(y) = r.yosys {
                 let _ = write!(
                     out,
                     " {:>16.1} {:>10.1} {:>10.1} {:>11}",
-                    y.rename.median,
-                    y.rename.min,
-                    y.rename.stddev,
+                    y.median,
+                    y.min,
+                    y.stddev,
                     times(Self::rename_speedup(row)),
                 );
             }
@@ -233,31 +242,31 @@ impl Report {
         }
     }
 
-    fn rename_csv_row(&self, row: &Row) -> String {
-        let ours = &row.rename_ours;
+    fn rename_csv_row(&self, row: &Row) -> Option<String> {
+        let r = row.rename?;
         let mut line = format!(
             "{},{:.1},{:.1},{:.1}",
-            row.name, ours.median, ours.min, ours.stddev
+            row.name, r.ours.median, r.ours.min, r.ours.stddev
         );
-        if let Some(y) = row.yosys {
+        if let Some(y) = r.yosys {
             let _ = write!(
                 line,
                 ",{:.1},{:.1},{:.1},{},{},{}",
-                y.rename.median,
-                y.rename.min,
-                y.rename.stddev,
+                y.median,
+                y.min,
+                y.stddev,
                 cell(Self::rename_speedup(row), 3, ""),
-                ours.n,
-                y.rename_rounds,
+                r.ours.n,
+                r.yosys_rounds,
             );
         } else {
-            let _ = write!(line, ",{}", ours.n);
+            let _ = write!(line, ",{}", r.ours.n);
         }
         line.push('\n');
-        line
+        Some(line)
     }
 
-    /// Write `compare.csv`, `compare_stages.csv`, and `compare_rename.csv` into `dir`.
+    /// Write `compare.csv` and `compare_stages.csv`, plus `compare_rename.csv` if rename was timed.
     pub fn write_csvs(&self, dir: &Path) -> Result<(), String> {
         let mut summary = self.summary_csv_header();
         let mut stages = String::from(STAGES_CSV_HEADER);
@@ -265,13 +274,13 @@ impl Report {
         for row in &self.rows {
             summary.push_str(&self.summary_csv_row(row));
             stages.push_str(&Self::stages_csv_rows(row));
-            rename.push_str(&self.rename_csv_row(row));
+            rename.extend(self.rename_csv_row(row));
         }
-        for (file, body) in [
-            ("compare.csv", &summary),
-            ("compare_stages.csv", &stages),
-            ("compare_rename.csv", &rename),
-        ] {
+        let mut files = vec![("compare.csv", &summary), ("compare_stages.csv", &stages)];
+        if self.rows.iter().any(|r| r.rename.is_some()) {
+            files.push(("compare_rename.csv", &rename));
+        }
+        for (file, body) in files {
             let path = dir.join(file);
             fs::write(&path, body).map_err(|e| format!("{}: {e}", path.display()))?;
         }

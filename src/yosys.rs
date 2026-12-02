@@ -133,6 +133,28 @@ pub fn normalize(input: &Path, output: &Path, techmap: &Path) -> Result<(), Stri
     capture(&["-q"], &script).map(|_| ())
 }
 
+/// Peak resident memory of a Yosys run in bytes.
+pub fn peak_bytes(script: &str) -> Result<u64, String> {
+    let output = capture(&["-Q"], script)?;
+    let log = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    peak_mb(&log)
+        .map(|mb| (mb * 1024.0 * 1024.0) as u64)
+        .ok_or_else(|| "could not read peak memory from Yosys output".to_string())
+}
+
+pub fn peak_startup() -> Result<u64, String> {
+    peak_bytes("design -reset")
+}
+
+fn peak_mb(log: &str) -> Option<f64> {
+    let (_, tail) = log.rsplit_once("MEM:")?;
+    tail.split_whitespace().next()?.parse().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,5 +176,12 @@ mod tests {
         let report = "Time spent: 50% 3x foo (0 sec)\n  1.5 sec rename";
         assert_eq!(rename_seconds(report), Some(1.5));
         assert_eq!(rename_seconds("no timings"), None);
+    }
+
+    #[test]
+    fn parses_peak_mb() {
+        let log = "End of script. Logfile hash: 0123, CPU: user 0.01s system 0.01s, MEM: 26.35 MB peak\n";
+        assert_eq!(peak_mb(log), Some(26.35));
+        assert_eq!(peak_mb("no footer"), None);
     }
 }

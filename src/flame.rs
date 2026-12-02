@@ -8,6 +8,7 @@
 //!
 //! ```sh
 //! cargo run --profile profiling --features flamegraph --bin compare -- --flamegraph
+//! make time ARGS="--flamegraph"
 //! ```
 
 #[cfg(feature = "flamegraph")]

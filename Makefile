@@ -1,34 +1,19 @@
-# Entry points for the three workflows. Extra flags: make regress ARGS="-f c4 -i 50"
+# time ARGS: [PATH...] [-f TEXT] [--exclude TEXT] [-o DIR] [-i N] [--warmup N]
+#            [--stages] [--rename] [--csv] [--no-yosys] [--flamegraph] [--flame-secs SECONDS]
+# prep ARGS: [RAW_DIR] [OUT_DIR] [--techmap FILE] [-k N]
+# mem ARGS: [PATH...] [-f TEXT] [--exclude TEXT] [-o DIR] [--no-yosys]
 ARGS ?=
 
-.PHONY: netlists regress analyze plot mem rename test bless flame bench
+.PHONY: prep time mem plots
 
-netlists:
+prep:
 	cargo run --release --bin preprocess -- $(ARGS)
 
-regress:
+time:
 	cargo run --release --bin compare -- --exclude gnd $(ARGS)
-
-analyze:
-	python3 scripts/analyze.py
-
-plot:
-	python3 scripts/analyze.py --plot
 
 mem:
 	cargo run --release --bin memprof -- --exclude gnd $(ARGS)
 
-rename:
-	cargo run --release --bin rename -- --exclude gnd $(ARGS)
-
-test:
-	cargo test --release --test regression
-
-bless:
-	BLESS=1 cargo test --release --test regression
-
-flame:
-	cargo run --profile profiling --features flamegraph --bin compare -- --flamegraph --exclude gnd $(ARGS)
-
-bench:
-	cargo bench
+plot:
+	python3 src/analyze.py --plot

@@ -1,7 +1,7 @@
 //! Pipeline library for safety-profiler.
 //!
 //! Single source of truth for pipeline execution, shared by the
-//! `safety-profiler` CLI, the `compare` harness, and the Criterion benches.
+//! `safety-profiler` CLI, the `compare` harness, and memprof.
 //!
 //! ```text
 //! Verilog source
@@ -191,10 +191,3 @@ pub fn run_rename_nets(src: &str, path: &Path) -> Result<StageTiming, PipelineEr
     timed_note("rename_nets", || stage_rename_nets(&netlist))
 }
 
-/// Rename nets and instances on a freshly compiled netlist and emit the Verilog.
-pub fn rename_netlist(src: &str, path: &Path) -> Result<String, PipelineError> {
-    let ast = stage_parse(src, path)?;
-    let netlist = stage_compile(&ast)?;
-    stage_rename_nets(&netlist)?;
-    stage_emit(&netlist)
-}

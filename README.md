@@ -16,9 +16,19 @@ Requires Rust, `yosys` on `PATH`, and Python.
 | Time Comparison   | `make time`  |
 | Memory Comparison | `make mem`   |
 
-Pass arguments with `ARGS`
-`make time ARGS="-f openrisc_luts --rename --flamegraph"`
-`-f` is for file (in /inputs), rename executes the renaming pass instead of standard optimizations,flamegraph produces graphs alongside
+Pass arguments with `ARGS`:
+
+```sh
+make time ARGS="-f openrisc_luts -i 50 --rename --flamegraph"
+```
+
+| Target | Options |
+|--------|---------|
+| `time` | `[PATH...]`, `-f, --filter <TEXT>`, `--exclude <TEXT>`, `-o, --out-dir <DIR>`, `-i, --iters <N>`, `--warmup <N>`, `--stages`, `--rename`, `--csv`, `--no-yosys`, `--flamegraph`, `--flame-secs <SECONDS>` |
+| `prep` | `[RAW_DIR] [OUT_DIR]`, `--techmap <FILE>`, `-k, --k <N>` |
+| `mem` | `[PATH...]`, `-f, --filter <TEXT>`, `--exclude <TEXT>`, `-o, --out-dir <DIR>`, `--no-yosys` |
+
+`--rename` adds the pipeline compared to Yosys net-rename comparison.
 
 ## Output
 

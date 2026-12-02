@@ -11,6 +11,3 @@ time:
 
 mem:
 	cargo run --release --bin memprof -- --exclude gnd $(ARGS)
-
-plots:
-	python3 scripts/analyze.py --plot

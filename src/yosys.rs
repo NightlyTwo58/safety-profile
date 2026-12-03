@@ -1,10 +1,9 @@
 //! Yosys subprocess helpers: baseline timing, rename timing, normalization.
 
-use crate::stats::Summary;
 use std::{
     fs,
     path::Path,
-    process::{Command, Output, Stdio},
+    process::{Command, Output},
     time::Instant,
 };
 
@@ -21,22 +20,31 @@ pub fn quote(path: &Path) -> String {
     )
 }
 
-/// Run `script` once and return its wall time in microseconds.
+/// Raw timings reported by Yosys for one pipeline invocation.
+pub struct PipelineRun {
+    pub total_micros: u128,
+    pub stages: Vec<(String, u128)>,
+}
+
+/// Run a pipeline and collect Yosys's own per-command timing report.
 ///
-/// Includes process startup. Stdout is discarded.
-pub fn run(script: &str) -> Result<u128, String> {
+/// Unlike the total, which is wall-clock time and includes process startup,
+/// stage times are the CPU times Yosys attributes to each command.
+pub fn run_pipeline(script: &str) -> Result<PipelineRun, String> {
     let start = Instant::now();
-    let status = Command::new("yosys")
-        .args(["-q", "-p", script])
-        .stdout(Stdio::null())
-        .status()
-        .map_err(|e| format!("failed to spawn yosys: {e}"))?;
-    let micros = start.elapsed().as_micros();
-    if status.success() {
-        Ok(micros)
-    } else {
-        Err(format!("yosys exited with {status}"))
-    }
+    let output = capture(&["-Q", "-d"], script)?;
+    let total_micros = start.elapsed().as_micros();
+    let report = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stages = pipeline_stage_micros(&report)
+        .ok_or("could not read Yosys pipeline stage timings from -d output")?;
+    Ok(PipelineRun {
+        total_micros,
+        stages,
+    })
 }
 
 /// Run Yosys with `flags` and `script`, capturing its output.
@@ -61,14 +69,6 @@ pub fn pipeline_script(input: &Path, output: &Path) -> String {
         quote(input),
         quote(output)
     )
-}
-
-/// Median wall time of launching Yosys and running a no-op command.
-pub fn startup(iters: usize) -> Result<f64, String> {
-    let samples = (0..iters.max(3))
-        .map(|_| run("design -reset"))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(Summary::from_micros(&samples).median)
 }
 
 /// Number of rename pairs per sample, scaled inversely with design size.
@@ -105,6 +105,36 @@ fn rename_seconds(report: &str) -> Option<f64> {
         let sec = fields.iter().position(|f| *f == "sec")?;
         fields.get(sec.checked_sub(1)?)?.parse().ok()
     })
+}
+
+/// Parse the per-command entries from Yosys's detailed timing report.
+fn pipeline_stage_micros(report: &str) -> Option<Vec<(String, u128)>> {
+    const COMMANDS: [&str; 4] = ["read_verilog", "opt_expr", "opt_clean", "write_verilog"];
+    let timings = report.rsplit_once("Time spent:")?.1;
+    COMMANDS
+        .into_iter()
+        .map(|command| {
+            let entries: Vec<_> = timings
+                .split(',')
+                .filter(|entry| entry.contains(command))
+                .collect();
+            (!entries.is_empty()).then(|| {
+                let seconds = entries
+                    .into_iter()
+                    .filter_map(seconds_in_timing_entry)
+                    .sum::<f64>();
+                (command.to_string(), (seconds * 1_000_000.0).round() as u128)
+            })
+        })
+        .collect()
+}
+
+/// Find the number immediately before `sec`, accepting `0 sec)` as well as
+/// `1.5 sec rename`.
+fn seconds_in_timing_entry(entry: &str) -> Option<f64> {
+    let fields: Vec<_> = entry.split_whitespace().collect();
+    let sec = fields.iter().position(|field| field.trim_matches(|c| c == '(' || c == ')') == "sec")?;
+    fields.get(sec.checked_sub(1)?)?.trim_matches(|c| c == '(' || c == ')').parse().ok()
 }
 
 /// Microseconds per rename pair, read from Yosys's own timing report.
@@ -146,10 +176,6 @@ pub fn peak_bytes(script: &str) -> Result<u64, String> {
         .ok_or_else(|| "could not read peak memory from Yosys output".to_string())
 }
 
-pub fn peak_startup() -> Result<u64, String> {
-    peak_bytes("design -reset")
-}
-
 fn peak_mb(log: &str) -> Option<f64> {
     let (_, tail) = log.rsplit_once("MEM:")?;
     tail.split_whitespace().next()?.parse().ok()
@@ -176,6 +202,20 @@ mod tests {
         let report = "Time spent: 50% 3x foo (0 sec)\n  1.5 sec rename";
         assert_eq!(rename_seconds(report), Some(1.5));
         assert_eq!(rename_seconds("no timings"), None);
+    }
+
+    #[test]
+    fn parses_pipeline_stage_seconds() {
+        let report = "Time spent: 40% 1x read_verilog (1.2 sec), 30% 1x opt_expr (0.9 sec), 20% 1x opt_clean (0.6 sec), 10% 1x write_verilog (0.3 sec)";
+        assert_eq!(
+            pipeline_stage_micros(report),
+            Some(vec![
+                ("read_verilog".into(), 1_200_000),
+                ("opt_expr".into(), 900_000),
+                ("opt_clean".into(), 600_000),
+                ("write_verilog".into(), 300_000),
+            ])
+        );
     }
 
     #[test]

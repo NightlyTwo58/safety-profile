@@ -1,7 +1,7 @@
 //! Compare this pipeline against a Yosys baseline on Verilog circuits.
 //!
-//! Yosys time includes process startup, which is measured once and reported as
-//! `x-raw` (with startup) and `x-net` (startup subtracted).
+//! Both tools are reported as raw timing data. Yosys stage timings come from
+//! its detailed timing report; total timings are wall-clock measurements.
 
 use clap::Parser;
 use safety_profiler::{
@@ -47,11 +47,7 @@ struct Cli {
     #[arg(long, default_value_t = 3)]
     warmup: usize,
 
-    /// Add per-stage columns to the table (CSVs always include them).
-    #[arg(long)]
-    stages: bool,
-
-    /// Print the sequential-rename comparison table (always saved to CSV).
+    /// Record the sequential net-renaming measurements.
     #[arg(long)]
     rename: bool,
 
@@ -112,8 +108,26 @@ fn measure_ours(
 fn measure_yosys(cli: &Cli, out: &OutDir, input: &Path, name: &str) -> Result<YosysRow, String> {
     let dir = out.verilog("yosys").map_err(|e| e.to_string())?;
     let script = yosys::pipeline_script(input, &dir.join(format!("{name}.v")));
-    let pipeline = sample(cli, || yosys::run(&script)).map_err(|e| format!("yosys error: {e}"))?;
-    Ok(YosysRow { pipeline })
+    for _ in 0..cli.warmup {
+        yosys::run_pipeline(&script).map_err(|e| format!("yosys error: {e}"))?;
+    }
+    let mut totals = Vec::with_capacity(cli.iters.max(1));
+    let mut stages = vec![Vec::with_capacity(cli.iters.max(1)); 4];
+    let mut names = Vec::new();
+    for _ in 0..cli.iters.max(1) {
+        let run = yosys::run_pipeline(&script).map_err(|e| format!("yosys error: {e}"))?;
+        totals.push(run.total_micros);
+        if names.is_empty() {
+            names = run.stages.iter().map(|(name, _)| name.clone()).collect();
+        }
+        for (samples, (_, micros)) in stages.iter_mut().zip(run.stages) {
+            samples.push(micros);
+        }
+    }
+    Ok(YosysRow {
+        pipeline: Summary::from_micros(&totals),
+        stages: names.into_iter().zip(stages).map(|(name, samples)| (name, Summary::from_micros(&samples))).collect(),
+    })
 }
 
 fn measure_rename(cli: &Cli, input: &Path, src: &str) -> Result<RenameRow, String> {
@@ -194,12 +208,7 @@ fn run(cli: Cli) -> Result<usize, String> {
     }
 
     let out = OutDir::new(&cli.out_dir);
-    let startup = if cli.no_yosys {
-        None
-    } else {
-        Some(yosys::startup(cli.iters)?)
-    };
-    let mut report = Report::new(startup, cli.stages);
+    let mut report = Report::new();
     if cli.csv {
         print!("{}", report.summary_csv_header());
     } else {
@@ -239,15 +248,9 @@ fn run(cli: Cli) -> Result<usize, String> {
     if report.is_empty() {
         eprintln!("\nNo successful comparisons; no stats files written.");
     } else {
-        if cli.rename && !cli.csv {
-            print!("{}", report.rename_table());
-        }
         let dir = out.stats().map_err(|e| e.to_string())?;
         report.write_csvs(&dir)?;
         eprintln!("\nStats written to {}", dir.display());
-    }
-    if let Some(startup) = report.startup() {
-        eprintln!("Yosys startup baseline: {startup:.0}µs (x-net subtracts this)");
     }
     Ok(failures)
 }

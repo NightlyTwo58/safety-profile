@@ -88,11 +88,11 @@ fn totals(usage: &[Usage]) -> (usize, usize) {
     (peak, last.start - base + last.retained)
 }
 
-fn yosys_peak(out: &OutDir, input: &Path, name: &str, startup: u64) -> Result<usize, String> {
+fn yosys_peak(out: &OutDir, input: &Path, name: &str) -> Result<usize, String> {
     let dir = out.verilog("yosys").map_err(|e| e.to_string())?;
     let script = yosys::pipeline_script(input, &dir.join(format!("{name}.v")));
     let peak = yosys::peak_bytes(&script).map_err(|e| format!("yosys error: {e}"))?;
-    Ok(peak.saturating_sub(startup) as usize)
+    Ok(peak as usize)
 }
 
 fn run(cli: Cli) -> Result<usize, String> {
@@ -103,22 +103,17 @@ fn run(cli: Cli) -> Result<usize, String> {
     }
 
     let out = OutDir::new(&cli.out_dir);
-    let startup = if cli.no_yosys {
-        None
-    } else {
-        Some(yosys::peak_startup()?)
-    };
-
     let mut header = format!("{:<18}", "circuit");
     for s in STAGE_NAMES {
         let _ = write!(header, " {s:>9}");
     }
     let _ = write!(header, " {:>9}", "total");
-    if startup.is_some() {
-        let _ = write!(header, " {:>9} {:>10}", "yosys", "yosys/ours");
+    if !cli.no_yosys {
+        let _ = write!(header, " {:>9}", "yosys");
     }
     println!("=== Peak memory per stage (KiB) ===\n\n{header}");
-    let mut csv = String::from("circuit,stage,peak_bytes,retained_bytes\n");
+    let mut safety_csv = String::from("Safety,statistic,circuit\n");
+    let mut compare_csv = String::from("Yosys,Safety,statistic,circuit\n");
     let mut failures = 0;
 
     for input in &inputs {
@@ -142,16 +137,17 @@ fn run(cli: Cli) -> Result<usize, String> {
         let mut line = format!("{name:<18}");
         for (stage, u) in STAGE_NAMES.iter().zip(&usage) {
             let _ = write!(line, " {:>9.1}", u.peak as f64 / 1024.0);
-            let _ = writeln!(csv, "{name},{stage},{},{}", u.peak, u.retained);
+            let _ = writeln!(safety_csv, "{},{} peak bytes,{name}", u.peak, stage);
+            let _ = writeln!(safety_csv, "{},{} retained bytes,{name}", u.retained, stage);
         }
         let _ = write!(line, " {:>9.1}", peak as f64 / 1024.0);
-        let _ = writeln!(csv, "{name},total,{peak},{retained}");
-        if let Some(base) = startup {
-            match yosys_peak(&out, input, &name, base) {
+        let _ = writeln!(safety_csv, "{peak},total peak bytes,{name}");
+        let _ = writeln!(safety_csv, "{retained},total retained bytes,{name}");
+        if !cli.no_yosys {
+            match yosys_peak(&out, input, &name) {
                 Ok(y) => {
-                    let ratio = y as f64 / peak.max(1) as f64;
-                    let _ = write!(line, " {:>9.1} {:>9.2}x", y as f64 / 1024.0, ratio);
-                    let _ = writeln!(csv, "{name},yosys,{y},");
+                    let _ = write!(line, " {:>9.1}", y as f64 / 1024.0);
+                    let _ = writeln!(compare_csv, "{y},{peak},peak bytes,{name}");
                 }
                 Err(e) => {
                     eprintln!("  {name}: {e}");
@@ -163,9 +159,11 @@ fn run(cli: Cli) -> Result<usize, String> {
     }
 
     let dir = out.stats().map_err(|e| e.to_string())?;
-    let path = dir.join("memory.csv");
-    fs::write(&path, csv).map_err(|e| format!("{}: {e}", path.display()))?;
-    eprintln!("\nWritten to {}", path.display());
+    let safety_path = dir.join("Safety memory.csv");
+    fs::write(&safety_path, safety_csv).map_err(|e| format!("{}: {e}", safety_path.display()))?;
+    let compare_path = dir.join("compare memory.csv");
+    fs::write(&compare_path, compare_csv).map_err(|e| format!("{}: {e}", compare_path.display()))?;
+    eprintln!("\nWritten to {} and {}", safety_path.display(), compare_path.display());
     Ok(failures)
 }
 

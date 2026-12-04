@@ -26,10 +26,7 @@ pub struct PipelineRun {
     pub stages: Vec<(String, u128)>,
 }
 
-/// Run a pipeline and collect Yosys's own per-command timing report.
-///
-/// Unlike the total, which is wall-clock time and includes process startup,
-/// stage times are the CPU times Yosys attributes to each command.
+/// Collect Yosys per-command timing report.
 pub fn run_pipeline(script: &str) -> Result<PipelineRun, String> {
     let start = Instant::now();
     let output = capture(&["-Q", "-d"], script)?;
@@ -146,7 +143,7 @@ fn pipeline_stage_micros(report: &str) -> Option<Vec<(String, u128)>> {
         .into_iter()
         .map(|command| {
             let entries: Vec<_> = timings
-                .split(',')
+                .split([',', '\n'])
                 .filter(|entry| entry.contains(command))
                 .collect();
             (!entries.is_empty()).then(|| {

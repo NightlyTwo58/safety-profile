@@ -16,6 +16,7 @@
 //!
 //! `RenameNets` is measured separately by [`run_rename_nets`].
 
+pub mod checkpoint;
 pub mod flame;
 pub mod io;
 pub mod mem;

@@ -24,11 +24,13 @@ make time ARGS="-f openrisc_luts -i 50 --rename --flamegraph"
 
 | Target | Options |
 |--------|---------|
-| `time` | `[PATH...]`, `-f, --filter <TEXT>`, `--exclude <TEXT>`, `-o, --out-dir <DIR>`, `-i, --iters <N>`, `--warmup <N>`, `--stages`, `--rename`, `--csv`, `--no-yosys`, `--flamegraph`, `--flame-secs <SECONDS>` |
+| `time` | `[PATH...]`, `-f, --filter <TEXT>`, `--exclude <TEXT>`, `-o, --out-dir <DIR>`, `-i, --iters <N>`, `--warmup <N>`, `--rename`, `--no-yosys`, `--flamegraph`, `--flame-secs <SECONDS>`, `--checkpoint`, `--startfrom` |
 | `prep` | `[RAW_DIR] [OUT_DIR]`, `--techmap <FILE>`, `-k, --k <N>` |
-| `mem` | `[PATH...]`, `-f, --filter <TEXT>`, `--exclude <TEXT>`, `-o, --out-dir <DIR>`, `--no-yosys` |
+| `mem` | `[PATH...]`, `-f, --filter <TEXT>`, `--exclude <TEXT>`, `-o, --out-dir <DIR>`, `--no-yosys`, `--checkpoint`, `--startfrom` |
 
 `--rename` adds the pipeline compared to Yosys net-rename comparison.
+`--checkpoint` writes checkpoints under `output/checkpoints/`.
+`--startfrom` uses them for a later time or memory run.
 
 ## Output
 

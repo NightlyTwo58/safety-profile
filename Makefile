@@ -1,7 +1,7 @@
 # time ARGS: [PATH...] [-f TEXT] [--exclude TEXT] [-o DIR] [-i N] [--warmup N]
-#            [--stages] [--rename] [--csv] [--no-yosys] [--flamegraph] [--flame-secs SECONDS]
+#            [--rename] [--no-yosys] [--flamegraph] [--flame-secs SECONDS] [--checkpoint|--startfrom]
 # prep ARGS: [RAW_DIR] [OUT_DIR] [--techmap FILE] [-k N]
-# mem ARGS: [PATH...] [-f TEXT] [--exclude TEXT] [-o DIR] [--no-yosys]
+# mem ARGS: [PATH...] [-f TEXT] [--exclude TEXT] [-o DIR] [--no-yosys] [--checkpoint|--startfrom]
 ARGS ?=
 
 .PHONY: prep time mem plots

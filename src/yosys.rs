@@ -26,7 +26,10 @@ pub struct PipelineRun {
     pub stages: Vec<(String, u128)>,
 }
 
-/// Collect Yosys per-command timing report.
+/// Run a pipeline and collect Yosys's own per-command timing report.
+///
+/// Unlike the total, which is wall-clock time and includes process startup,
+/// stage times are the CPU times Yosys attributes to each command.
 pub fn run_pipeline(script: &str) -> Result<PipelineRun, String> {
     let start = Instant::now();
     let output = capture(&["-Q", "-d"], script)?;
@@ -67,6 +70,14 @@ pub fn pipeline_script(input: &Path, _output: &Path) -> String {
     )
 }
 
+pub fn write_checkpoint(input: &Path, checkpoint: &Path) -> Result<(), String> {
+    capture(&["-Q"], &format!("read_verilog {}; write_ilang {}", quote(input), quote(checkpoint))).map(|_| ())
+}
+
+pub fn checkpoint_pipeline_script(checkpoint: &Path, _output: &Path) -> String {
+    format!("read_ilang {}; opt_expr; opt_clean; write_verilog -noattr", quote(checkpoint))
+}
+
 /// Peak resident memory after each command in the baseline pipeline.
 ///
 /// Yosys prints one process-wide high-water mark at the end of an invocation.
@@ -74,7 +85,14 @@ pub fn pipeline_script(input: &Path, _output: &Path) -> String {
 /// at the relevant command.  The returned values are therefore cumulative
 /// high-water marks, and callers turn them into per-stage increments.
 pub fn pipeline_stage_peak_bytes(input: &Path) -> Result<Vec<u64>, String> {
-    let read = format!("read_verilog {}", quote(input));
+    pipeline_stage_peak_bytes_from_read(format!("read_verilog {}", quote(input)))
+}
+
+pub fn checkpoint_pipeline_stage_peak_bytes(checkpoint: &Path) -> Result<Vec<u64>, String> {
+    pipeline_stage_peak_bytes_from_read(format!("read_ilang {}", quote(checkpoint)))
+}
+
+fn pipeline_stage_peak_bytes_from_read(read: String) -> Result<Vec<u64>, String> {
     let prefixes = [
         read.clone(),
         format!("{read}; opt_expr"),
@@ -94,11 +112,8 @@ pub fn rename_rounds(input: &Path) -> Result<usize, String> {
 }
 
 /// Script that reloads the design and runs the rename pair `rounds` times.
-fn rename_script(input: &Path, rounds: usize) -> String {
-    let mut script = format!(
-        "read_verilog {}; design -save profiler_rename_base; ",
-        quote(input)
-    );
+fn rename_script(read: String, rounds: usize) -> String {
+    let mut script = format!("{read}; design -save profiler_rename_base; ");
     for _ in 0..rounds {
         script.push_str(
             "design -load profiler_rename_base; rename -hide *; rename -enumerate -pattern __%__ *; ",
@@ -113,12 +128,17 @@ fn rename_script(input: &Path, rounds: usize) -> String {
 /// a fresh process and subtracting that baseline keeps this comparable with
 /// Safety's separately measured rename pass.
 pub fn rename_peak_bytes(input: &Path) -> Result<u64, String> {
-    let setup = format!(
-        "read_verilog {}; design -save profiler_rename_base",
-        quote(input)
-    );
+    rename_peak_bytes_from_read(format!("read_verilog {}", quote(input)))
+}
+
+pub fn checkpoint_rename_peak_bytes(checkpoint: &Path) -> Result<u64, String> {
+    rename_peak_bytes_from_read(format!("read_ilang {}", quote(checkpoint)))
+}
+
+fn rename_peak_bytes_from_read(read: String) -> Result<u64, String> {
+    let setup = format!("{read}; design -save profiler_rename_base");
     let baseline = peak_bytes(&setup)?;
-    let with_rename = peak_bytes(&rename_script(input, 1))?;
+    let with_rename = peak_bytes(&rename_script(read, 1))?;
     Ok(with_rename.saturating_sub(baseline))
 }
 
@@ -137,9 +157,13 @@ fn rename_seconds(report: &str) -> Option<f64> {
 
 /// Parse the per-command entries from Yosys's detailed timing report.
 fn pipeline_stage_micros(report: &str) -> Option<Vec<(String, u128)>> {
-    const COMMANDS: [&str; 4] = ["read_verilog", "opt_expr", "opt_clean", "write_verilog"];
     let timings = report.rsplit_once("Time spent:")?.1;
-    COMMANDS
+    let commands = if timings.contains("read_ilang") {
+        ["read_ilang", "opt_expr", "opt_clean", "write_verilog"]
+    } else {
+        ["read_verilog", "opt_expr", "opt_clean", "write_verilog"]
+    };
+    commands
         .into_iter()
         .map(|command| {
             let entries: Vec<_> = timings
@@ -169,7 +193,15 @@ fn seconds_in_timing_entry(entry: &str) -> Option<f64> {
 ///
 /// Excludes parsing and process startup.
 pub fn rename_micros(input: &Path, rounds: usize) -> Result<u128, String> {
-    let output = capture(&["-Q", "-d"], &rename_script(input, rounds))?;
+    rename_micros_from_read(format!("read_verilog {}", quote(input)), rounds)
+}
+
+pub fn checkpoint_rename_micros(checkpoint: &Path, rounds: usize) -> Result<u128, String> {
+    rename_micros_from_read(format!("read_ilang {}", quote(checkpoint)), rounds)
+}
+
+fn rename_micros_from_read(read: String, rounds: usize) -> Result<u128, String> {
+    let output = capture(&["-Q", "-d"], &rename_script(read, rounds))?;
     let report = format!(
         "{}\n{}",
         String::from_utf8_lossy(&output.stdout),
@@ -221,7 +253,7 @@ mod tests {
 
     #[test]
     fn rename_script_repeats() {
-        let s = rename_script(Path::new("x.v"), 3);
+        let s = rename_script("read_verilog \"x.v\"".into(), 3);
         assert_eq!(s.matches("rename -hide").count(), 3);
     }
 

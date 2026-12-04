@@ -136,6 +136,10 @@ impl OutDir {
     pub fn verilog(&self, tool: &str) -> io::Result<PathBuf> {
         self.sub(&["verilog", tool])
     }
+
+    pub fn checkpoint(&self, tool: &str, name: &str, extension: &str) -> io::Result<PathBuf> {
+        Ok(self.sub(&["checkpoints", tool])?.join(format!("{name}.{extension}")))
+    }
 }
 
 #[cfg(test)]

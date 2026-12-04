@@ -63,12 +63,28 @@ fn capture(flags: &[&str], script: &str) -> Result<Output, String> {
 }
 
 /// Script for the baseline flow equivalent to this crate's pipeline.
-pub fn pipeline_script(input: &Path, output: &Path) -> String {
+pub fn pipeline_script(input: &Path, _output: &Path) -> String {
     format!(
-        "read_verilog {}; opt_expr; opt_clean; write_verilog -noattr {}",
-        quote(input),
-        quote(output)
+        "read_verilog {}; opt_expr; opt_clean; write_verilog -noattr",
+        quote(input)
     )
+}
+
+/// Peak resident memory after each command in the baseline pipeline.
+///
+/// Yosys prints one process-wide high-water mark at the end of an invocation.
+/// To make that value stage-specific, each sample is a fresh invocation ending
+/// at the relevant command.  The returned values are therefore cumulative
+/// high-water marks, and callers turn them into per-stage increments.
+pub fn pipeline_stage_peak_bytes(input: &Path) -> Result<Vec<u64>, String> {
+    let read = format!("read_verilog {}", quote(input));
+    let prefixes = [
+        read.clone(),
+        format!("{read}; opt_expr"),
+        format!("{read}; opt_expr; opt_clean"),
+        format!("{read}; opt_expr; opt_clean; write_verilog -noattr"),
+    ];
+    prefixes.iter().map(|script| peak_bytes(script)).collect()
 }
 
 /// Number of rename pairs per sample, scaled inversely with design size.
@@ -92,6 +108,21 @@ fn rename_script(input: &Path, rounds: usize) -> String {
         );
     }
     script
+}
+
+/// Extra peak resident memory attributable to one Yosys rename pair.
+///
+/// The baseline includes parsing and saving the design.  Measuring the pair in
+/// a fresh process and subtracting that baseline keeps this comparable with
+/// Safety's separately measured rename pass.
+pub fn rename_peak_bytes(input: &Path) -> Result<u64, String> {
+    let setup = format!(
+        "read_verilog {}; design -save profiler_rename_base",
+        quote(input)
+    );
+    let baseline = peak_bytes(&setup)?;
+    let with_rename = peak_bytes(&rename_script(input, 1))?;
+    Ok(with_rename.saturating_sub(baseline))
 }
 
 /// Seconds attributed to `rename` in a Yosys `-d` timing report.

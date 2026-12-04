@@ -7,13 +7,17 @@ use clap::Parser;
 use safety_profiler::{
     flame,
     io::{collect_inputs, exclude_inputs, stem, OutDir},
+    mem::{self, TrackingAlloc},
     report::{RenameRow, Report, Row, YosysRow},
-    run_pipeline, run_rename_nets,
+    run_pipeline, run_rename_nets, stage_clean, stage_compile, stage_emit, stage_fold,
+    stage_parse, stage_rename_nets,
     stats::Summary,
     yosys, STAGE_NAMES,
 };
+
+#[global_allocator]
+static ALLOC: TrackingAlloc = TrackingAlloc;
 use std::{
-    fs,
     path::{Path, PathBuf},
     process::ExitCode,
     time::Duration,
@@ -50,10 +54,6 @@ struct Cli {
     /// Record the sequential net-renaming measurements.
     #[arg(long)]
     rename: bool,
-
-    /// Print the pipeline CSV to stdout instead of the table.
-    #[arg(long)]
-    csv: bool,
 
     /// Skip Yosys.
     #[arg(long)]
@@ -105,9 +105,8 @@ fn measure_ours(
     Ok((stages, Summary::from_micros(&totals), verilog))
 }
 
-fn measure_yosys(cli: &Cli, out: &OutDir, input: &Path, name: &str) -> Result<YosysRow, String> {
-    let dir = out.verilog("yosys").map_err(|e| e.to_string())?;
-    let script = yosys::pipeline_script(input, &dir.join(format!("{name}.v")));
+fn measure_yosys(cli: &Cli, input: &Path) -> Result<YosysRow, String> {
+    let script = yosys::pipeline_script(input, Path::new("-"));
     for _ in 0..cli.warmup {
         yosys::run_pipeline(&script).map_err(|e| format!("yosys error: {e}"))?;
     }
@@ -124,10 +123,42 @@ fn measure_yosys(cli: &Cli, out: &OutDir, input: &Path, name: &str) -> Result<Yo
             samples.push(micros);
         }
     }
+    let cumulative = yosys::pipeline_stage_peak_bytes(input)
+        .map_err(|e| format!("yosys memory error: {e}"))?;
+    let mut previous = 0;
+    let memory = cumulative.iter().map(|&peak| {
+        let increment = peak.saturating_sub(previous);
+        previous = previous.max(peak);
+        increment
+    }).collect();
     Ok(YosysRow {
         pipeline: Summary::from_micros(&totals),
         stages: names.into_iter().zip(stages).map(|(name, samples)| (name, Summary::from_micros(&samples))).collect(),
+        memory,
+        total_memory: cumulative.into_iter().max().unwrap_or(0),
     })
+}
+
+struct Usage { start: usize, peak: usize }
+
+fn measure_memory<T>(f: impl FnOnce() -> Result<T, safety_profiler::PipelineError>) -> Result<(T, Usage), String> {
+    let start = mem::reset_peak();
+    let value = f().map_err(|e| e.to_string())?;
+    Ok((value, Usage { start, peak: mem::peak().saturating_sub(start) }))
+}
+
+/// Return incremental stage peaks and the full-pipeline peak, all in bytes.
+fn measure_our_memory(src: &str, path: &Path) -> Result<(Vec<u64>, u64), String> {
+    let (ast, parse) = measure_memory(|| stage_parse(src, path))?;
+    let (netlist, compile) = measure_memory(|| stage_compile(&ast))?;
+    let (_, clean1) = measure_memory(|| stage_clean(&netlist))?;
+    let (_, fold) = measure_memory(|| stage_fold(&netlist))?;
+    let (_, clean2) = measure_memory(|| stage_clean(&netlist))?;
+    let (_, emit) = measure_memory(|| stage_emit(&netlist))?;
+    let usage = vec![parse, compile, clean1, fold, clean2, emit];
+    let base = usage[0].start;
+    let total = usage.iter().map(|u| u.start.saturating_sub(base) + u.peak).max().unwrap_or(0) as u64;
+    Ok((usage.iter().map(|u| u.peak as u64).collect(), total))
 }
 
 fn measure_rename(cli: &Cli, input: &Path, src: &str) -> Result<RenameRow, String> {
@@ -136,30 +167,33 @@ fn measure_rename(cli: &Cli, input: &Path, src: &str) -> Result<RenameRow, Strin
             .map(|stage| stage.micros())
             .map_err(|e| format!("rename nets error: {e}"))
     })?;
-    let (yosys, yosys_rounds) = if cli.no_yosys {
-        (None, 0)
+    // Setup is deliberately outside this measurement, matching the timing:
+    // rename is a distinct operation, not part of the normal pipeline.
+    let ast = stage_parse(src, input).map_err(|e| e.to_string())?;
+    let netlist = stage_compile(&ast).map_err(|e| e.to_string())?;
+    let (_, usage) = measure_memory(|| stage_rename_nets(&netlist))?;
+    let (yosys, yosys_memory, yosys_rounds) = if cli.no_yosys {
+        (None, None, 0)
     } else {
         let rounds = yosys::rename_rounds(input)?;
         let summary = sample(cli, || yosys::rename_micros(input, rounds))
             .map_err(|e| format!("yosys rename error: {e}"))?;
-        (Some(summary), rounds)
+        let memory = yosys::rename_peak_bytes(input)?;
+        (Some(summary), Some(memory), rounds)
     };
-    Ok(RenameRow { ours, yosys, yosys_rounds })
+    Ok(RenameRow {
+        ours,
+        ours_memory: usage.peak as u64,
+        yosys,
+        yosys_memory,
+        yosys_rounds,
+    })
 }
 
 /// Measure one circuit with our pipeline and, unless disabled, Yosys.
-fn bench(cli: &Cli, out: &OutDir, input: &Path, src: &str, name: &str) -> Result<Row, String> {
-    let (stages, ours, verilog) = measure_ours(cli, src, input)?;
-    let saved = out
-        .verilog("ours")
-        .map_err(|e| e.to_string())
-        .and_then(|dir| {
-            fs::write(dir.join(format!("{name}.v")), &verilog).map_err(|e| e.to_string())
-        });
-    if let Err(e) = saved {
-        eprintln!("  {name}: could not save our output: {e}");
-    }
-
+fn bench(cli: &Cli, input: &Path, src: &str, name: &str) -> Result<Row, String> {
+    let (stages, ours, _verilog) = measure_ours(cli, src, input)?;
+    let (stage_memory, total_memory) = measure_our_memory(src, input)?;
     let rename = if cli.rename {
         Some(measure_rename(cli, input, src)?)
     } else {
@@ -168,11 +202,13 @@ fn bench(cli: &Cli, out: &OutDir, input: &Path, src: &str, name: &str) -> Result
     let baseline = if cli.no_yosys {
         None
     } else {
-        Some(measure_yosys(cli, out, input, name)?)
+        Some(measure_yosys(cli, input)?)
     };
     Ok(Row {
         name: name.to_string(),
         stages,
+        stage_memory,
+        total_memory,
         ours,
         rename,
         yosys: baseline,
@@ -209,18 +245,14 @@ fn run(cli: Cli) -> Result<usize, String> {
 
     let out = OutDir::new(&cli.out_dir);
     let mut report = Report::new();
-    if cli.csv {
-        print!("{}", report.summary_csv_header());
-    } else {
-        print!("{}", report.table_header());
-    }
+    print!("{}", report.table_header());
 
     let mut failures = 0;
     for input in &inputs {
         let name = stem(input);
         let measured = safety_profiler::io::read_source(input)
             .map_err(|e| format!("read error: {e}"))
-            .and_then(|src| bench(&cli, &out, input, &src, &name).map(|row| (src, row)));
+            .and_then(|src| bench(&cli, input, &src, &name).map(|row| (src, row)));
         let (src, row) = match measured {
             Ok(v) => v,
             Err(e) => {
@@ -230,11 +262,7 @@ fn run(cli: Cli) -> Result<usize, String> {
             }
         };
 
-        if cli.csv {
-            print!("{}", report.summary_csv_row(&row));
-        } else {
-            print!("{}", report.table_row(&row));
-        }
+        print!("{}", report.table_row(&row));
         report.push(row);
 
         let flame = cli

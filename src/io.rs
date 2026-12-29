@@ -11,24 +11,35 @@
 //! ```
 
 use std::{
+    borrow::Cow,
+    fmt::Display,
     fs, io,
     path::{Path, PathBuf},
-    borrow::Cow,
 };
 
-/// File stem of `path` as an owned string.
-pub fn stem(path: &Path) -> String {
+/// Format an I/O or tool error with the path it concerns.
+pub fn path_error(path: &Path, error: impl Display) -> String {
+    format!("{}: {error}", path.display())
+}
+
+/// Write `contents` to `path`.
+pub fn write_file(path: &Path, contents: impl AsRef<[u8]>) -> Result<(), String> {
+    fs::write(path, contents).map_err(|e| path_error(path, e))
+}
+
+/// File stem of `path`.
+pub fn file_stem(path: &Path) -> String {
     path.file_stem()
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned()
 }
 
-// TODO: find a permenant solution to INV port on openrisc_luts
-/// fix to rewrite Xilinx-style `INV` ports (`I`/`O`) to the (`A`/`ZN`)
-/// files without a `.I(` pin are not touched
-pub fn read_source(path: &Path) -> Result<String, String> {
-    let src = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+/// Read a Verilog file, renaming Xilinx-style `INV` pins (`I`, `O`) to `A`, `ZN`.
+///
+/// TODO: find a permanent fix for the `INV` ports in `openrisc_luts`.
+pub fn read_verilog_source(path: &Path) -> Result<String, String> {
+    let src = fs::read_to_string(path).map_err(|e| path_error(path, e))?;
     Ok(fix_inv_ports(&src).into_owned())
 }
 
@@ -72,7 +83,7 @@ pub fn collect_inputs(paths: &[PathBuf], filter: Option<&str>) -> Result<Vec<Pat
     let mut out = Vec::new();
     for path in paths {
         if path.is_dir() {
-            let entries = fs::read_dir(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let entries = fs::read_dir(path).map_err(|e| path_error(path, e))?;
             out.extend(
                 entries
                     .filter_map(|e| e.ok().map(|e| e.path()))
@@ -81,11 +92,11 @@ pub fn collect_inputs(paths: &[PathBuf], filter: Option<&str>) -> Result<Vec<Pat
         } else if path.is_file() {
             out.push(path.clone());
         } else {
-            return Err(format!("{}: no such file or directory", path.display()));
+            return Err(path_error(path, "no such file or directory"));
         }
     }
     if let Some(filter) = filter {
-        out.retain(|p| stem(p).contains(filter));
+        out.retain(|p| file_stem(p).contains(filter));
     }
     out.sort();
     out.dedup();
@@ -99,7 +110,7 @@ pub fn collect_inputs(paths: &[PathBuf], filter: Option<&str>) -> Result<Vec<Pat
 pub fn exclude_inputs(inputs: &mut Vec<PathBuf>, excludes: &[String]) -> usize {
     let before = inputs.len();
     inputs.retain(|p| {
-        let stem = stem(p);
+        let stem = file_stem(p);
         !excludes.iter().any(|x| stem.contains(x.as_str()))
     });
     before - inputs.len()
@@ -113,32 +124,34 @@ impl OutDir {
         Self(root.into())
     }
 
-    fn sub(&self, parts: &[&str]) -> io::Result<PathBuf> {
+    fn subdir(&self, parts: &[&str]) -> io::Result<PathBuf> {
         let path = parts.iter().fold(self.0.clone(), |acc, s| acc.join(s));
         fs::create_dir_all(&path)?;
         Ok(path)
     }
 
-    pub fn stats(&self) -> io::Result<PathBuf> {
-        self.sub(&["stats"])
+    pub fn stats_dir(&self) -> io::Result<PathBuf> {
+        self.subdir(&["stats"])
     }
 
-    pub fn flamegraphs(&self) -> io::Result<PathBuf> {
-        self.sub(&["flamegraphs"])
+    pub fn flamegraph_dir(&self) -> io::Result<PathBuf> {
+        self.subdir(&["flamegraphs"])
     }
 
     /// Path of the pipeline flamegraph for the circuit named `stem`.
-    pub fn pipeline_flamegraph(&self, stem: &str) -> io::Result<PathBuf> {
-        Ok(self.flamegraphs()?.join(format!("{stem}.pipeline.svg")))
+    pub fn flamegraph_path(&self, stem: &str) -> io::Result<PathBuf> {
+        Ok(self.flamegraph_dir()?.join(format!("{stem}.pipeline.svg")))
     }
 
     /// Verilog directory for `tool`, either `"ours"` or `"yosys"`.
-    pub fn verilog(&self, tool: &str) -> io::Result<PathBuf> {
-        self.sub(&["verilog", tool])
+    pub fn verilog_dir(&self, tool: &str) -> io::Result<PathBuf> {
+        self.subdir(&["verilog", tool])
     }
 
-    pub fn checkpoint(&self, tool: &str, name: &str, extension: &str) -> io::Result<PathBuf> {
-        Ok(self.sub(&["checkpoints", tool])?.join(format!("{name}.{extension}")))
+    pub fn checkpoint_path(&self, tool: &str, name: &str, extension: &str) -> io::Result<PathBuf> {
+        Ok(self
+            .subdir(&["checkpoints", tool])?
+            .join(format!("{name}.{extension}")))
     }
 }
 

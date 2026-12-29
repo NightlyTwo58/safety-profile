@@ -1,8 +1,7 @@
 //! Pipeline flamegraphs.
 //!
-//! A circuit finishes in microseconds, so one run yields almost no samples.
-//! The pipeline is looped for a wall-clock budget instead. Named group frames
-//! (Frontend, Optimize, Output) sit above the per-stage frames.
+//! The pipeline is looped for a wall-clock budget to collect enough samples.
+//! Group frames (frontend, optimize, output) sit above the per-stage frames.
 //!
 //! Needs the `flamegraph` feature and debug info (the `profiling` profile):
 //!
@@ -17,8 +16,9 @@ pub use enabled::profile_pipeline;
 #[cfg(feature = "flamegraph")]
 mod enabled {
     use crate::{
-        io::stem, stage_clean, stage_compile, stage_emit, stage_fold, stage_parse, Net,
-        PipelineError,
+        Net, OPTIMIZE_PASSES, PipelineError, compile_source,
+        io::{file_stem, path_error},
+        stage_emit,
     };
     use pprof::ProfilerGuardBuilder;
     use std::{
@@ -54,13 +54,13 @@ mod enabled {
 
         let report = guard.report().build().map_err(|e| e.to_string())?;
         let mut opts = pprof::flamegraph::Options::default();
-        opts.title = format!("Pipeline CPU profile: {}", stem(path));
+        opts.title = format!("Pipeline CPU profile: {}", file_stem(path));
         opts.subtitle = Some(format!(
             "{iters} runs | Frontend: parse + compile | Optimize: clean + fold + clean | Output: emit | {:.1}s",
             budget.as_secs_f64()
         ));
 
-        let file = File::create(svg).map_err(|e| format!("{}: {e}", svg.display()))?;
+        let file = File::create(svg).map_err(|e| path_error(svg, e))?;
         report
             .flamegraph_with_options(file, &mut opts)
             .map_err(|e| e.to_string())?;
@@ -77,16 +77,15 @@ mod enabled {
     /// Group frame: parse and compile.
     #[inline(never)]
     fn frontend(src: &str, path: &Path) -> Result<Net, PipelineError> {
-        let ast = stage_parse(src, path)?;
-        stage_compile(&ast)
+        compile_source(src, path)
     }
 
-    /// Group frame: clean, fold, clean.
+    /// Group frame: optimization passes.
     #[inline(never)]
     fn optimize(netlist: &Net) -> Result<(), PipelineError> {
-        stage_clean(netlist)?;
-        stage_fold(netlist)?;
-        stage_clean(netlist)?;
+        for (_, pass) in OPTIMIZE_PASSES {
+            pass(netlist)?;
+        }
         Ok(())
     }
 

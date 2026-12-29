@@ -3,11 +3,11 @@
 use clap::Parser;
 use safety_profiler::{
     flame,
-    io::{stem, OutDir},
+    io::{OutDir, file_stem, path_error, read_verilog_source, write_file},
     run_pipeline, run_rename_nets,
     stats::Summary,
 };
-use std::{fs, path::PathBuf, process::ExitCode, time::Duration};
+use std::{path::PathBuf, process::ExitCode, time::Duration};
 
 /// Run the safety pass pipeline on one Verilog file and print stage timings.
 #[derive(Parser)]
@@ -38,7 +38,7 @@ struct Cli {
 }
 
 /// Print one stage line: a single time for one sample, else median/min/sd.
-fn print_summary(name: &str, samples: &[u128], note: &str) {
+fn print_timing(name: &str, samples: &[u128], note: &str) {
     let summary = Summary::from_micros(samples);
     if samples.len() == 1 {
         println!("[{name}]  {:.0}µs  {note}", summary.median);
@@ -52,8 +52,8 @@ fn print_summary(name: &str, samples: &[u128], note: &str) {
 
 fn run(cli: Cli) -> Result<(), String> {
     let out = OutDir::new(&cli.out_dir);
-    let src = safety_profiler::io::read_source(&cli.input).map_err(|e| format!("{}: {e}", cli.input.display()))?;
-    let name = stem(&cli.input);
+    let src = read_verilog_source(&cli.input)?;
+    let name = file_stem(&cli.input);
     let iters = cli.iters.max(1);
 
     let runs = (0..iters)
@@ -66,23 +66,25 @@ fn run(cli: Cli) -> Result<(), String> {
 
     for (i, stage) in last.stages.iter().enumerate() {
         let samples: Vec<u128> = runs.iter().map(|r| r.stages[i].micros()).collect();
-        print_summary(stage.name, &samples, stage.note.as_deref().unwrap_or(""));
+        print_timing(stage.name, &samples, stage.note.as_deref().unwrap_or(""));
     }
     let samples: Vec<u128> = renames.iter().map(|s| s.micros()).collect();
     let note = renames[iters - 1].note.as_deref().unwrap_or("");
-    print_summary("rename_nets", &samples, note);
+    print_timing("rename_nets", &samples, note);
 
     if cli.save_verilog {
         let path = out
-            .verilog("ours")
+            .verilog_dir("ours")
             .map_err(|e| e.to_string())?
             .join(format!("{name}.v"));
-        fs::write(&path, &last.verilog).map_err(|e| format!("{}: {e}", path.display()))?;
+        write_file(&path, &last.verilog)?;
         eprintln!("Verilog written to {}", path.display());
     }
 
     if cli.flamegraph {
-        let svg = out.pipeline_flamegraph(&name).map_err(|e| e.to_string())?;
+        let svg = out
+            .flamegraph_path(&name)
+            .map_err(|e| path_error(&cli.out_dir, e))?;
         let budget = Duration::from_secs_f64(cli.flame_secs);
         let n = flame::profile_pipeline(&src, &cli.input, budget, &svg)?;
         eprintln!("Flamegraph ({n} iterations): {}", svg.display());

@@ -7,9 +7,10 @@ import csv
 from pathlib import Path
 
 
-def main() -> None:
+def print_reports() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dir", type=Path, default=Path("output/stats"))
+    parser.add_argument("--plot", action="store_true", help="accepted for make plot; nothing is plotted")
     args = parser.parse_args()
 
     files = sorted(args.dir.glob("*.csv"))
@@ -23,4 +24,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    print_reports()

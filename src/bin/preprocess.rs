@@ -8,8 +8,12 @@ use eqmap::analysis::LutAnalysis;
 use eqmap::driver::{SynthReport, SynthRequest};
 use eqmap::lut::LutLang;
 use eqmap::rewrite::lutpacking_rules;
-use eqmap::verilog::{sv_parse_wrapper, SVModule};
-use safety_profiler::{io::collect_inputs, yosys};
+use eqmap::verilog::{SVModule, sv_parse_wrapper};
+use safety_profiler::{
+    cli::exit_code,
+    io::{collect_inputs, path_error, write_file},
+    yosys,
+};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -41,7 +45,7 @@ struct Cli {
 ///
 /// Uses `to_single_lut_expr` so multi-output modules (e.g. c17) work.
 fn pack_luts(normalized: &Path, output: &Path, k: usize) -> Result<(), String> {
-    let src = fs::read_to_string(normalized).map_err(|e| format!("failed to read file: {e}"))?;
+    let src = fs::read_to_string(normalized).map_err(|e| path_error(normalized, e))?;
     let ast = sv_parse_wrapper(&src, Some(normalized.to_path_buf()))
         .map_err(|e| format!("verilog parse error: {e}"))?;
 
@@ -59,7 +63,7 @@ fn pack_luts(normalized: &Path, output: &Path, k: usize) -> Result<(), String> {
         .map_err(|e| format!("eqmap synthesis failed: {e}"))?;
 
     let packed = SVModule::from_luts(result.get_expr().clone(), name, vec![])?;
-    fs::write(output, packed.to_string()).map_err(|e| format!("failed to write output: {e}"))
+    write_file(output, packed.to_string())
 }
 
 /// Normalize `input` through a temporary file, then pack it into `output`.
@@ -116,18 +120,9 @@ fn run(cli: Cli) -> Result<usize, String> {
 }
 
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
-        Ok(0) => {
-            println!("\nDone. Run:  cargo run --release --bin compare");
-            ExitCode::SUCCESS
-        }
-        Ok(n) => {
-            eprintln!("\n{n} file(s) failed.");
-            ExitCode::FAILURE
-        }
-        Err(e) => {
-            eprintln!("error: {e}");
-            ExitCode::FAILURE
-        }
+    let result = run(Cli::parse());
+    if result == Ok(0) {
+        println!("\nDone. Run:  cargo run --release --bin compare");
     }
+    exit_code(result, "file")
 }

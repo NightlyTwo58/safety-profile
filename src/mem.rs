@@ -63,3 +63,42 @@ pub fn reset_peak() -> usize {
     PEAK.store(now, Relaxed);
     now
 }
+
+/// Heap usage of one measured operation, in bytes.
+#[derive(Debug, Clone, Copy)]
+pub struct Usage {
+    /// Live bytes when the operation started.
+    pub start: usize,
+    /// Highest live bytes above `start`.
+    pub peak: usize,
+    /// Growth still live when the operation ended.
+    pub retained: usize,
+}
+
+/// Run `f` and record its heap usage. Requires [`TrackingAlloc`] to be installed.
+pub fn measure<T, E: std::fmt::Display>(
+    f: impl FnOnce() -> Result<T, E>,
+) -> Result<(T, Usage), String> {
+    let start = reset_peak();
+    let value = f().map_err(|e| e.to_string())?;
+    let usage = Usage {
+        start,
+        peak: peak().saturating_sub(start),
+        retained: current().saturating_sub(start),
+    };
+    Ok((value, usage))
+}
+
+/// Peak and retained bytes of consecutive operations, relative to the first start.
+pub fn total_usage(usage: &[Usage]) -> (usize, usize) {
+    let (Some(first), Some(last)) = (usage.first(), usage.last()) else {
+        return (0, 0);
+    };
+    let above_base = |u: &Usage| u.start.saturating_sub(first.start);
+    let peak = usage
+        .iter()
+        .map(|u| above_base(u) + u.peak)
+        .max()
+        .unwrap_or(0);
+    (peak, above_base(last) + last.retained)
+}
